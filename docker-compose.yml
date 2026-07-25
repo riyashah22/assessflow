@@ -1,0 +1,141 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: assessflow
+      POSTGRES_PASSWORD: assessflow
+      POSTGRES_DB: assessflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U assessflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  temporal:
+    image: temporalio/auto-setup:1.27
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: assessflow
+      POSTGRES_PWD: assessflow
+    ports:
+      - "7233:7233"
+
+  temporal-ui:
+    image: temporalio/ui:2.37.4
+    depends_on:
+      - temporal
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports:
+      - "8080:8080"
+
+  hasura:
+    image: hasura/graphql-engine:v2.48.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HASURA_GRAPHQL_DATABASE_URL: postgresql://assessflow:assessflow@postgres:5432/assessflow
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
+      HASURA_GRAPHQL_DEV_MODE: "true"
+      HASURA_GRAPHQL_ADMIN_SECRET: ${HASURA_GRAPHQL_ADMIN_SECRET:-local-hasura-secret}
+      HASURA_GRAPHQL_UNAUTHORIZED_ROLE: anonymous
+    ports:
+      - "8081:8080"
+    healthcheck:
+      # The Hasura image intentionally omits curl/wget, so use its own binary
+      # instead of depending on tooling that is not present in the container.
+      test: ["CMD", "graphql-engine", "version"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      temporal:
+        condition: service_started
+      hasura:
+        condition: service_healthy
+    environment:
+      INFRA_MODE: temporal
+      DATABASE_URL: postgresql://assessflow:assessflow@postgres:5432/assessflow
+      REDIS_URL: redis://redis:6379
+      TEMPORAL_ADDRESS: temporal:7233
+      API_KEY: local-development-key
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-AssessFlow <onboarding@resend.dev>}
+    command:
+      [
+        "sh",
+        "-c",
+        "./node_modules/.bin/prisma db push --skip-generate && node dist/prisma/seed.js && node dist/src/api/server.js"
+      ]
+    ports:
+      - "3000:3000"
+
+  assessment-worker:
+    build: .
+    depends_on:
+      - api
+    environment:
+      DATABASE_URL: postgresql://assessflow:assessflow@postgres:5432/assessflow
+      TEMPORAL_ADDRESS: temporal:7233
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-AssessFlow <onboarding@resend.dev>}
+    command: ["node", "dist/src/workers/assessment-worker.js"]
+
+  notify-worker:
+    build: .
+    depends_on:
+      - api
+    environment:
+      DATABASE_URL: postgresql://assessflow:assessflow@postgres:5432/assessflow
+      TEMPORAL_ADDRESS: temporal:7233
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-AssessFlow <onboarding@resend.dev>}
+    command: ["node", "dist/src/workers/notify-worker.js"]
+
+  prometheus:
+    image: prom/prometheus:v3.3.0
+    profiles: ["observability"]
+    volumes:
+      - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.6.1
+    profiles: ["observability"]
+    ports:
+      - "3001:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  postgres-data:
+  grafana-data:

@@ -1,0 +1,104 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-arm64-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrganizationPlan {
+  FREE
+  TEAM
+  ENTERPRISE
+}
+
+enum AssessmentStatus {
+  QUEUED
+  INVITED
+  WAITING_SUBMISSION
+  EVALUATING
+  WAITING_REVIEW
+  COMPLETED
+  EXPIRED
+  FAILED
+  CANCELLED
+}
+
+model Organization {
+  id          String                @id @default(uuid())
+  name        String
+  plan        OrganizationPlan      @default(FREE)
+  templates   AssessmentTemplate[]
+  assessments AssessmentExecution[]
+  auditLogs   AuditLog[]
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+}
+
+model AssessmentTemplate {
+  id             String                @id @default(uuid())
+  organizationId String
+  organization   Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  role           String
+  questions      Json
+  assessments    AssessmentExecution[]
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@index([organizationId, createdAt])
+}
+
+model AssessmentExecution {
+  id             String           @id @default(uuid())
+  organizationId String
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  templateId     String
+  template       AssessmentTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  workflowId     String           @unique
+  status         AssessmentStatus @default(QUEUED)
+  input          Json
+  result         Json?
+  error          String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  notifications  AssessmentNotification[]
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([organizationId, status])
+}
+
+model AssessmentNotification {
+  id           String              @id @default(uuid())
+  executionId  String
+  execution    AssessmentExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  type         String
+  recipient    String
+  status       String
+  providerId   String?
+  error        String?
+  sentAt       DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  @@unique([executionId, type])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id             String       @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actorId        String
+  action         String
+  entityId       String
+  payload        Json
+  timestamp      DateTime     @default(now())
+
+  @@index([organizationId, timestamp(sort: Desc)])
+  @@index([entityId])
+}
