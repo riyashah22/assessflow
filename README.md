@@ -183,5 +183,5 @@ docker compose down --volumes
 
 ## License
 
-MIT © 2026 Vansh Shah
+MIT © 2026 Riya Shah
 # assessment-flow
